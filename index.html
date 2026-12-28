@@ -59,6 +59,8 @@ button,input,select{font:inherit;color:inherit}button{cursor:pointer}a{color:#1f
 
 .zh{margin:6px 0}.zh b{font-size:1.35em;font-weight:600;letter-spacing:.04em}
 
+.tcost{margin:2px 0 6px}.tcost:empty{display:none}
+
 /* the day planner */
 .ed-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 16px}.ed-bar .btn{padding:10px 18px}
 .ed-top{display:flex;gap:14px;align-items:center;justify-content:space-between;background:var(--card);border-radius:4px;padding:10px 12px;margin-bottom:10px;font-size:15px}.ed-top .btn{padding:9px 18px;flex:none}
@@ -4700,7 +4702,7 @@ function commit(r,day,focus,fresh){
   store(r.ed,day,r.at?`t${r.at}`:focus,fresh?String(r.at):null)}
 function store(next,day,focus,popped){
   const{t}=o,list=cur.bd.closest('.list'),y=list?.scrollTop,w=G.scrollY;
-  o.set(next);apply(t,next,o.PL);pop=popped;draw();
+  const was=o.cost?.();o.set(next);apply(t,next,o.PL);const c=was&&o.costWords?.(was,o.cost());if(c){toastMsg+=' '+c;say(toastMsg)}pop=popped;draw();
   if(list)list.scrollTop=y;G.scrollTo?.(0,w);
   if(focus){const e=$(`[data-f="${focus}"]`,cur.bd);e?.focus({preventScroll:true});e?.scrollIntoView({block:'nearest'})}
   o.changed(day)}
@@ -5045,7 +5047,8 @@ function estimate(t,ST,LIB){
   const date=ST.date?new Date(ST.date+'T12:00:00'):null,level=date&&!isNaN(date)?'dates':ST.month?'month':'general';out.level=level;
   const monthOf=d=>level=='general'?null:level=='month'?ST.month-1:(d?.date?new Date(d.date):date).getMonth();
   const live=d=>(d.items||[]).filter(x=>!x.gone),round=v=>Math.round(v/10)*10;
-  const push=(k,label,lo,hi,basis,srcs,extra)=>{if(!(hi>0)||!isFinite(lo+hi))return;const r=extra?.exact?Math.round:round;out.lines.push({k,label,lo:r(lo),hi:Math.max(r(hi),r(lo)),basis,src:srcs,...extra})};
+  out.raw=0; // the middle of the estimate before rounding, so a small edit still shows
+  const push=(k,label,lo,hi,basis,srcs,extra)=>{if(!(hi>0)||!isFinite(lo+hi))return;out.raw+=(lo+hi)/2;const r=extra?.exact?Math.round:round;out.lines.push({k,label,lo:r(lo),hi:Math.max(r(hi),r(lo)),basis,src:srcs,...extra})};
   const rate=c=>rateOf(D,c),cc=b=>countryKey(LIB,b),ch=allSwiss(LIB,t);
   const isNew=(t?.bases||[]).some(b=>['nice','monaco','lausanne','larochelle','london','kentsussex','cotswolds'].includes(b.loc));
 
@@ -5077,10 +5080,15 @@ function estimate(t,ST,LIB){
     if(n)push('stay','Places to stay',tot[0],tot[1],`${n} night${n>1?'s':''}, ${rooms} ${band=='budget'?'budget':band=='high'?'smart':'mid-range'} room${rooms>1?'s':''}${P.kids?' with extra beds for children':''}${taxed?(isNew&&taxed<n?', visitor tax included for some nights only':', visitor tax included'):isNew?', visitor tax not included':''}${band!='mid'&&list.some(d=>cc(d.base)=='swiss')?', Swiss room level assumed':''}${regional?`, ${regional} night${regional>1?'s':''} priced from a nearby area`:''}`,srcs)}catch{miss.push('places to stay')}
 
   /* food */
-  try{const eaters=P.adults+P.kids*D.assume.childFood,tot=[0,0],srcs=[],[ul,uh]=U.food[level];let n=0;
+  try{const eaters=P.adults+P.kids*D.assume.childFood,tot=[0,0],srcs=[],[ul,uh]=U.food[level],ate=new Set;let n=0,eats=0,known=0;
     for(let i=0;i<N;i++){const b=days[i]?.base||t.bases?.[0];if(!b)continue;const M=D.meals,m=M.towns[b.id]||M.towns[M.also[b.id]]||M.towns[M.regional[b.loc]];if(!m)continue;n++;
-      const one=m.inex/rate(m.cur),half=m.two/2/rate(m.cur),day=band=='budget'?one*1.7:band=='high'?half*2.6:one+half;sum(tot,day*eaters*(1-ul),day*eaters*(1+uh));src(srcs,M.towns[b.id]?m.src:{...m.src,name:m.src.name+' (used for nearby places)'})}
-    if(n)push('food','Food',tot[0],tot[1],band=='budget'?'Two simple meals a day each':band=='high'?'A restaurant lunch and a fuller dinner each day':'One simple meal and one restaurant dinner a day each',srcs);else miss.push('food')}catch{miss.push('food')}
+      const one=m.inex/rate(m.cur),half=m.two/2/rate(m.cur),usual=band=='budget'?[one*.85,one*.85]:band=='high'?[half*1.3,half*1.3]:[one,half];
+      // two meals a day at the town's usual price. A restaurant in the plan takes the place of one, at its own price when we have it; a third meal is added on top
+      const had=[0,0];let day=0,sure=0;for(const x of live(days[i]||{})){const p=x.p;if(p?.kind!='restaurant'||ate.has(p.id))continue;ate.add(p.id);eats++;const s=x.slot=='Evening'?1:0;had[s]++;
+        if(p.price>0){known++;sure+=p.price/rate(p.cur)*(p.per=='main'?1.5:1)}else day+=usual[s]}
+      for(const s of[0,1])if(!had[s])day+=usual[s];
+      sum(tot,(day*(1-ul)+sure*.95)*eaters,(day*(1+uh)+sure*1.15)*eaters);src(srcs,M.towns[b.id]?m.src:{...m.src,name:m.src.name+' (used for nearby places)'})}
+    if(n)push('food','Food',tot[0],tot[1],(band=='budget'?'Two simple meals a day each':band=='high'?'A restaurant lunch and a fuller dinner each day':'One simple meal and one restaurant dinner a day each')+(eats?`. ${known} of the ${eats} restaurants in your plan ${known==1?'has':'have'} a checked price; the rest use the usual price in that town`:''),srcs);else miss.push('food')}catch{miss.push('food')}
 
   /* getting around */
   try{const tot=[0,0],srcs=[],tickets=P.adults+P.kids*D.assume.childTravel,[ul,uh]=U.move[level];let carDays=0,taxiDays=0,rides=0,ferry=0;const rail={},CC=['scotland','england','france','monaco','swiss'],days_={},km_={};
@@ -5195,7 +5203,9 @@ function wire(root,rerender){const s=root?.querySelector('[data-cur]');if(s)s.on
 /* small record kept with a saved trip, and its wording */
 function keep(t,ST,LIB){const e=estimate(t,ST,LIB);return e.total.hi?{lo:Math.round(e.total.lo),hi:Math.round(e.total.hi),n:party(ST||{}).n,flights:e.lines.some(l=>l.k=='flights')}:null}
 function kept(c,ST){const r=c?.total||c;if(!(r?.lo>=0&&r.hi>0))return'';const n=c.n||party(ST||{}).n,f=c.flights??c.lines?.some(l=>l.k=='flights');return`${range(r,curOf(ST))} for ${n} traveller${n>1?'s':''}, ${f?'flights included':'without flights'}`}
-return{fare,driveCost,estimate,card,view,wire,keep,kept}})();
+/* what an edit did to the total, in words. a and b: {v: euros, k: which places} */
+function change(a,b){if(!a||!b||!(b.v>0))return'';const d=b.v-a.v;if(Math.abs(d)<1)return a.k==b.k?'':'The cost stays about the same.';return`About ${M_.fmt(Math.abs(d))} ${d>0?'more':'less'} in all.`}
+return{rate:c=>rateOf(G.PRICEDATA,c),change,fare,driveCost,estimate,card,view,wire,keep,kept}})();
 if(typeof module!='undefined')module.exports=Prices;
 
 /* Saved trips: snapshots, two places to keep them (this device or an account), My trips and Compare.
@@ -5706,7 +5716,7 @@ function results(){const used=new Set;app.innerHTML=`<div class="res"><h1>${h(R.
 function planned(t){return t.flights?t:{...t,flights:Flights.of(t,stOf(t),LIB)}}
 function askLive(t){const p=planned(t),s=stOf(t);Live.want([[p,s],...(tab=='go'&&s.drive>0?(p.flights?.options||[]).slice(0,2).map(o=>[p,s,o]):[])])}
 function liveCards(){$$('[data-cost]').forEach(b=>{const t=R.trips[b.dataset.cost],s=stOf(t);b.innerHTML=Prices.card(t,s,LIB);const l=$(`[data-live="${b.dataset.cost}"]`),k=Live.state(planned(t),s);l.textContent=k=='live'?'Live flight price':k=='busy'||k=='wait'?'Checking live flight prices':''})}
-addEventListener('foldout-live',()=>{if(view=='results')return liveCards();if(!['trip','opened'].includes(view)||!['cost','go'].includes(tab)||!$('#bd'))return;const f=document.activeElement,redo=()=>{const b=$('#bd');if(!b||!['cost','go'].includes(tab))return;const l=$('.list'),y=l.scrollTop,w=scrollY,t=R.trips[T];if(tab=='cost')costs(b,t,$('.who details')?.open);else body();l.scrollTop=y;scrollTo(0,w)};
+addEventListener('foldout-live',()=>{priceLine();if(view=='results')return liveCards();if(!['trip','opened'].includes(view)||!['cost','go'].includes(tab)||!$('#bd'))return;const f=document.activeElement,redo=()=>{const b=$('#bd');if(!b||!['cost','go'].includes(tab))return;const l=$('.list'),y=l.scrollTop,w=scrollY,t=R.trips[T];if(tab=='cost')costs(b,t,$('.who details')?.open);else body();l.scrollTop=y;scrollTo(0,w)};
  if($('#bd').contains(f)){if(f.tagName=='SELECT'){f.addEventListener('blur',redo,{once:true});return}const s=f.dataset.who?`[data-who="${f.dataset.who}"][data-d="${f.dataset.d}"]`:f.dataset.fly?`[data-fly="${f.dataset.fly}"]`:null;redo();if(s)$(s)?.focus({preventScroll:true})}else redo()});
 
 /* ---- trip ---- */
@@ -5723,12 +5733,16 @@ const legs=t=>{if(ST.home){const f=Flights.route(t);if(f)return f}const r=[];con
 const linesBox=ids=>{const L=[...new Set(ids)].flatMap(l=>LIB.transit[l]||[]);const s=new Map;L.forEach(l=>s.set(l.ref,l.colour));return s.size?`<div class="lines" hidden aria-label="Transit lines">${[...s].sort((a,b)=>a[0].localeCompare(b[0],'en',{numeric:true})).map(l=>`<span style="background:${h(l[1])};color:${lum(l[1])}">${h(l[0])}</span>`).join('')}</div>`:''},lum=c=>{const n=parseInt((c||'#000').slice(1),16);return((n>>16)*.3+(n>>8&255)*.59+(n&255)*.11)>165?'#14181c':'#fff'};
 function overview(){const t=R.trips[T],L=legs(t);dayOn=0;setPins(t.bases.map((b,i)=>({...b,name:b.name,n:i+1,c:COL[i%COL.length]})));const pts=[...(ST.home?[ST.home]:[]),...t.bases];if(pts.length>1){MapUI.fit(pts,{max:9});MapUI.route(L,null,{still:1})}else{MapUI.route([]);MapUI.fit(t.days.flatMap(d=>live(d)).filter(i=>i.p&&i.p.g!='trip').map(i=>i.p),{pitch:40,now:1})}}
 function showDay(n){const t=R.trips[T],d=t.days[n-1];dayOn=n;$$('.day').forEach(e=>e.classList.toggle('on',e.dataset.d==n));const P=live(d).filter(i=>i.p).map((i,k)=>({...i.p,n:k+1,c:X().col(d)}));setPins(P);const L=live(d).filter(i=>i.leg).map(i=>i.leg);const pts=[...P,...L.flatMap(l=>[l.from,l.to])];if(L.length){MapUI.fit(L[0].mode=='plane'?[L[0].from,L[0].to]:pts,{max:14});MapUI.route(L[0].back?[]:[L[0]],()=>P.length>1&&!d.trip&&MapUI.fit(P,{max:15.5,pitch:45}))}else{MapUI.route([]);MapUI.fit(pts,{max:15.5,pitch:45})}}
-function trip(){const t=R.trips[T];app.innerHTML=`<div class="app"><div class="list"><button class="lnk" id="bk">${OPEN?'My trips':'All three trips'}</button>${!OPEN&&A.want.length>1?' <button class="lnk" id="yp">Change my places</button>':''}<h1>${h(t.name)}</h1><p class="sm" id="tsum">${h(tripSum(t))}</p><p>${h(t.why)}</p><div class="acts"><button class="btn" id="pd">See your PDF</button><button class="btn q" id="ov">${Settings.get().anim=='off'?'Show':'Play'} the route</button>${OPEN?'':Saved.button(t,ctx())}</div>${OPEN?'<p class="note">This is your saved copy. It does not change when our place list does.</p>':''}<nav class="tabs">${[['days','Days'],['ideas','More ideas'],['stay','Where to stay'],['go','Getting around'],['cost','Costs']].map(x=>`<button data-b="${x[0]}" aria-pressed="${tab==x[0]}">${x[1]}</button>`).join('')}</nav><div id="bd"></div></div><div class="mapw"><div id="map"></div>${linesBox(t.bases.map(b=>b.loc))}</div></div>`;
+function trip(){const t=R.trips[T];app.innerHTML=`<div class="app"><div class="list"><button class="lnk" id="bk">${OPEN?'My trips':'All three trips'}</button>${!OPEN&&A.want.length>1?' <button class="lnk" id="yp">Change my places</button>':''}<h1>${h(t.name)}</h1><p class="sm" id="tsum">${h(tripSum(t))}</p><p class="tcost" id="tcost" role="status"></p><p>${h(t.why)}</p><div class="acts"><button class="btn" id="pd">See your PDF</button><button class="btn q" id="ov">${Settings.get().anim=='off'?'Show':'Play'} the route</button>${OPEN?'':Saved.button(t,ctx())}</div>${OPEN?'<p class="note">This is your saved copy. It does not change when our place list does.</p>':''}<nav class="tabs">${[['days','Days'],['ideas','More ideas'],['stay','Where to stay'],['go','Getting around'],['cost','Costs']].map(x=>`<button data-b="${x[0]}" aria-pressed="${tab==x[0]}">${x[1]}</button>`).join('')}</nav><div id="bd"></div></div><div class="mapw"><div id="map"></div>${linesBox(t.bases.map(b=>b.loc))}</div></div>`;
  MapUI.open($('#map'),id=>{const p=placeOf(id);if(p)focus(p,1)});body();overview();
  if($('#yp'))$('#yp').onclick=()=>{YP=true;go('results')};
  $('#bk').onclick=()=>go(OPEN?'saved':'results');if(!OPEN)Saved.wire($('.acts'),ctx());$('#ov').onclick=()=>{const anim=Settings.get().anim;tab='days';body();$$('[data-b]').forEach(x=>x.setAttribute('aria-pressed',x.dataset.b=='days'));overview();const t=R.trips[T];Tour.play({...t,days:t.days.map(d=>({...d,items:live(d).map(i=>i.p?.event||i.occ?{...i,cat:"Can't Miss"}:i)}))},ST,{legs:legs(t),onDone:overview,speed:anim=='slower'?.6:1});if(innerWidth<=860)$('.mapw').scrollIntoView()};$$('[data-b]').forEach(b=>b.onclick=()=>{tab=b.dataset.b;$$('[data-b]').forEach(x=>x.setAttribute('aria-pressed',x==b));body()});
  $('#pd').onclick=e=>Preview.open({title:t.name,filename:t.name.normalize('NFD').replace(/[^\w ]+/g,'').trim().replace(/\s+/g,'-')+'-itinerary.pdf',opener:e.currentTarget,make:()=>{const t2={...t,days:t.days.map(d=>({...d,items:live(d)}))};const st=stOf(t);return PDF.make(t2,st,{...X(),costs:unsure(t)?null:Prices.estimate(t2,st,LIB)})}});}
-function body(){const t=R.trips[T],bd=$('#bd');sel=null;askLive(t);
+/* the running total under the trip's name: it follows every edit, live price and change of travellers */
+const estOf=(t,orig)=>Prices.estimate({...t,days:t.days.map(d=>({...d,items:orig&&d.orig||live(d)}))},stOf(t),LIB),costNow=t=>({v:estOf(t).raw,k:t.days.flatMap(d=>live(d)).map(i=>i.p?.id||'').sort().join()});
+function priceLine(){const e=$('#tcost'),t=R?.trips[T];if(!e||!t)return;if(unsure(t)){e.textContent='';return}const x=estOf(t);if(!x.total.hi){e.textContent='';return}
+ const was=t.days.some(d=>d.orig)&&estOf(t,1),d=was?x.raw-was.raw:0;e.innerHTML=`<b>About ${h(Money.range(x.total.lo,x.total.hi))}</b> in all, ${x.lines.some(l=>l.k=='flights')?'flights included':'without flights'}${Math.abs(d)>=1?`. Your changes: about ${h(Money.fmt(Math.abs(d)))} ${d>0?'more':'less'}`:''}`}
+function body(){const t=R.trips[T],bd=$('#bd');sel=null;priceLine();askLive(t);
  $('.app').classList.toggle('editing',tab=='days'&&Edit.on);
  if(tab=='days'&&Edit.on)planner(t,bd);
  else if(tab=='days'){bd.innerHTML='<div class="ed-bar"><button type="button" class="btn" id="edb">Edit this trip</button><span class="sm">Add, move or remove things to do and places to eat.</span></div>'+Money.text(Occ.boxes(t,!OPEN))+t.days.map((d,di)=>{let ls='';return`<section class="day ${dayOn==d.n?'on':''}" data-d="${d.n}" style="--c:${X().col(d)}"><button class="no" data-sd="${d.n}" aria-label="Show day ${d.n} on the map">${d.n}</button><div><h2><button data-sd="${d.n}">${h(d.title)}</button></h2>${d.date?`<p class="dt">${h(dt(d.date))}</p>`:''}${Money.text(Occ.notes(d))}${live(d).map(i=>{const s=i.slot!=ls?i.slot:'';ls=i.slot;return`<div class="it"><b class="s">${s}</b><div class="x">${i.p?`<button class="nm" data-p="${h(i.p.id)}">${h((i.meal?i.meal+': ':'')+i.p.name)}</button><span class="tag ${catT[i.cat]||''}">${h(i.cat)}</span>${i.p.book=='required'||i.p.book=='advised'?'<span class="tag">Book ahead</span>':''}${i.why?`<p>${h(i.why)}</p>`:''}<div class="more" hidden>${facts(i.p)}${pic(i.p)}</div><p><button class="mini" data-dt>Details</button></p>`:`<p>${h(i.text)}${U(i.src)?` <a class="sm" href="${U(i.src)}" target="_blank" rel="noopener">${/google.com.maps/.test(i.src)?'Live times':'Source'}</a>`:''}</p>`}</div></div>`}).join('')}${X().stay(d)?`<div class="it"><b class="s">Stay</b><p>${h(X().stay(d))}</p></div>`:''}</div></section>`}).join('');
@@ -5743,15 +5757,15 @@ function body(){const t=R.trips[T],bd=$('#bd');sel=null;askLive(t);
   $$('[data-fly]').forEach(b=>b.onclick=()=>{Edit.reset(t);Flights.pick(t,ST,LIB,b.dataset.fly,!!b.dataset.auto,[]);Edit.apply(t,ED[T],PL);save();trip();$('.pl.flights')?.scrollIntoView({block:'nearest'})})}}
 /* the day planner: edit.js draws it, this keeps the trip, the map and the stored copy in step */
 function planner(t,bd){$('.app').classList.toggle('calm',Settings.get().anim=='off');Edit.mount(bd,{t,LIB,PL,st:stOf(t),profile:R.profile||Engine.profile(ST),month:ST.month,dt,text:s=>Money.text(s),price:p=>Money.price(p),colour:d=>X().col(d),stay:d=>X().stay(d),details:p=>facts(p)+pic(p),
-  get:()=>ED[T],set:v=>ED[T]=v,show:n=>showDay(n),done:()=>{body();$('#edb')?.focus({preventScroll:true})},
-  changed:day=>{if(OPEN){const id=OPEN.id;Saved.setDays(id,t,ED[T]).then(r=>{if(OPEN?.id==id)OPEN=r}).catch(e=>{console.error(e);$('#say').textContent='That change could not be saved.';alert('That change could not be saved. Check your connection, then try it again.')})}else{save();Saved.wire($('.acts'),ctx())}askLive(t);showDay(day+1)}})}
+  get:()=>ED[T],set:v=>ED[T]=v,cost:()=>unsure(t)?null:costNow(t),costWords:Prices.change,show:n=>showDay(n),done:()=>{body();$('#edb')?.focus({preventScroll:true})},
+  changed:day=>{if(OPEN){const id=OPEN.id;Saved.setDays(id,t,ED[T]).then(r=>{if(OPEN?.id==id)OPEN=r}).catch(e=>{console.error(e);$('#say').textContent='That change could not be saved.';alert('That change could not be saved. Check your connection, then try it again.')})}else{save();Saved.wire($('.acts'),ctx())}priceLine();askLive(t);showDay(day+1)}})}
 const wire=L=>{const s=new Set;L=L.filter(p=>!s.has(p.id)&&s.add(p.id));setPins(L.map(p=>({...p,stay:p.g=='stay',c:p.g=='stay'?'#2f7f8c':undefined})));MapUI.route([]);MapUI.fit(L,{max:14});$$('[data-c] h3 button').forEach(b=>b.onclick=()=>focus(placeOf(b.closest('[data-c]').dataset.c)))};
 
 /* ---- who the costs are for ---- */
 const unsure=t=>!t.party&&(ST.adults==null||ST.kidsN==null)&&ST.group>1;
 const people=(a,k)=>`${a} adult${a==1?'':'s'}${k?`, ${k} child${k==1?'':'ren'}`:''}`;
 const tripSum=t=>{const n=stOf(t).group;return[`${ST.days} days`,`${n} traveller${n>1?'s':''}`,X().dates].filter(Boolean).join(', ')};
-function setParty(t,adults,kids){t.party={adults,kids};if(OPEN)Saved.setParty?.(OPEN.id,t.party);else{(A.party??={})[T]=t.party;save();Saved.wire($('.acts'),ctx())}$('#tsum').textContent=tripSum(t)}
+function setParty(t,adults,kids){t.party={adults,kids};if(OPEN)Saved.setParty?.(OPEN.id,t.party);else{(A.party??={})[T]=t.party;save();Saved.wire($('.acts'),ctx())}$('#tsum').textContent=tripSum(t);priceLine()}
 function costs(bd,t,open){const st=stOf(t),again=()=>costs(bd,t,open);
  if(unsure(t)){const n=ST.group;bd.innerHTML=`<div class="who"><label class="fld">How many of the ${n} are children?<select id="kq"><option value="">Choose</option>${[...Array(n).keys()].map(k=>`<option value="${k}">${k}</option>`).join('')}</select></label><p class="note">This saved trip only kept the total number of people. Choose to see the costs.</p></div>`;$('#kq').onchange=e=>{if(e.target.value==='')return;setParty(t,n-e.target.value,+e.target.value);costs(bd,t)};return}
  const a=st.adults??st.group,k=st.kidsN??0,step=(key,l,v)=>`<div class="fld">${l}<div class="step"><button data-who="${key}" data-d="-1" aria-label="Fewer ${l}">−</button><b aria-live="polite">${v}</b><button data-who="${key}" data-d="1" aria-label="More ${l}">+</button></div></div>`;
